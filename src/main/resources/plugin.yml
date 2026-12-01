@@ -17,6 +17,22 @@ commands:
     usage: /mzvoice <join|leave> [room]
     aliases: [mzv]
     permission: mutualzz.bridge.voice
+  mzsetup:
+    description: Pair this server with a Mutualzz bridge and write config.yml
+    usage: /mzsetup <code> [serverId] | /mzsetup new [serverId] | /mzsetup cancel
+    permission: mutualzz.bridge.admin
+  mzreload:
+    description: Reload config.yml and reconnect to Mutualzz without restarting
+    usage: /mzreload
+    permission: mutualzz.bridge.admin
+  mzstatus:
+    description: Show the Mutualzz bridge connection, server ID and enabled features
+    usage: /mzstatus
+    permission: mutualzz.bridge.admin
+  mzsettings:
+    description: Show or change this server's Mutualzz bridge settings
+    usage: /mzsettings [setting] [value]
+    permission: mutualzz.bridge.admin
 permissions:
   mutualzz.bridge.link:
     description: Allows linking a Mutualzz account
@@ -24,3 +40,6 @@ permissions:
   mutualzz.bridge.voice:
     description: Allows joining Mutualzz voice from Minecraft
     default: true
+  mutualzz.bridge.admin:
+    description: Allows /mzsetup, /mzreload, /mzstatus and /mzsettings
+    default: op

@@ -4,6 +4,8 @@ import com.google.gson.Gson;
 import com.google.gson.JsonArray;
 import com.google.gson.JsonElement;
 import com.google.gson.JsonObject;
+import com.mutualzz.bridge.config.BridgeSettings;
+import com.mutualzz.bridge.config.ServerFeatures;
 import com.mutualzz.bridge.inventory.InventoryEditor;
 import com.mutualzz.bridge.inventory.InventorySnapshot;
 import com.mutualzz.bridge.inventory.InventoryWatcher;
@@ -21,6 +23,7 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.UUID;
@@ -38,40 +41,85 @@ public final class BridgeSocketClient {
   private final String hubUrl;
   private final String token;
   private final String serverId;
-  private final boolean inventorySync;
+  private volatile ServerFeatures features = ServerFeatures.DISABLED;
+  private volatile boolean featuresReceived = false;
   private final AtomicBoolean intentionalClose = new AtomicBoolean(false);
+  private volatile boolean stopped = false;
+  private volatile String bridgeName;
+  private volatile long pingMs = -1;
+  private volatile long heartbeatSentAt = -1;
+  private volatile String lastError;
+  private volatile long lastErrorAt = -1;
 
   private WebSocketClient socket;
   private int heartbeatTask = -1;
   private int statusTask = -1;
   private int reconnectTask = -1;
   private long heartbeatIntervalMs = 15_000;
-  private boolean identified = false;
+  private volatile boolean identified = false;
   private final List<String> voiceRooms = new CopyOnWriteArrayList<>();
   private final InventoryWatcher inventoryWatcher;
-  private final RemoteModeration moderation;
-  private final boolean remoteInventoryEdit;
+  private volatile RemoteModeration moderation;
   private final Deque<String> appliedEdits = new ArrayDeque<>();
+  private final Map<String, UUID> settingsRequests = new HashMap<>();
 
   private static final long STATUS_INTERVAL_TICKS = 20L * 30; // 30 seconds
+  private static final int SERVER_REMOVED_CLOSE_CODE = 4010;
+  private static final int TOKEN_REVOKED_CLOSE_CODE = 4011;
 
-  public BridgeSocketClient(
-      MutualzzBridgePlugin plugin,
-      String hubUrl,
-      String token,
-      String serverId, boolean inventorySync) {
+  public BridgeSocketClient(MutualzzBridgePlugin plugin, BridgeSettings settings) {
     this.plugin = plugin;
-    this.hubUrl = hubUrl;
-    this.token = token;
-    this.serverId = serverId;
-    this.inventorySync = inventorySync;
+    this.hubUrl = settings.hubUrl();
+    this.token = settings.token();
+    this.serverId = settings.serverId();
     this.inventoryWatcher = new InventoryWatcher(plugin, this);
-    this.moderation = new RemoteModeration(plugin);
-    this.remoteInventoryEdit = plugin.getConfig().getBoolean("remoteInventoryEdit", false);
+    this.moderation = new RemoteModeration(plugin, features);
   }
 
   public boolean isInventorySyncEnabled() {
-    return inventorySync;
+    return features.inventorySync();
+  }
+
+  public ServerFeatures getFeatures() {
+    return featuresReceived ? features : null;
+  }
+
+  private void applyFeatures(ServerFeatures next) {
+    boolean wasSyncing = features.inventorySync();
+    features = next;
+    featuresReceived = true;
+    moderation = new RemoteModeration(plugin, next);
+
+    if (wasSyncing && !next.inventorySync()) {
+      inventoryWatcher.stop();
+    } else if (!wasSyncing && next.inventorySync() && isReady()) {
+      inventoryWatcher.start();
+    }
+  }
+
+  public boolean hasStopped() {
+    return stopped;
+  }
+
+  public String getBridgeName() {
+    return bridgeName;
+  }
+
+  public long getPingMs() {
+    return pingMs;
+  }
+
+  public String getLastError() {
+    return lastError;
+  }
+
+  public long getLastErrorAt() {
+    return lastErrorAt;
+  }
+
+  private void recordError(String message) {
+    lastError = message;
+    lastErrorAt = System.currentTimeMillis();
   }
 
   public void connect() {
@@ -91,27 +139,100 @@ public final class BridgeSocketClient {
         @Override
         public void onClose(int code, String reason, boolean remote) {
           identified = false;
+          pingMs = -1;
+          heartbeatSentAt = -1;
           stopHeartbeat();
           stopStatusReports();
-          if (inventorySync) {
-            inventoryWatcher.stop();
+          inventoryWatcher.stop();
+          if (intentionalClose.get()) {
+            return;
           }
+          if (code == SERVER_REMOVED_CLOSE_CODE) {
+            stopWithMessage("This server was removed from the Mutualzz bridge. Run /mzsetup to pair it again.");
+            return;
+          }
+          if (code == TOKEN_REVOKED_CLOSE_CODE) {
+            stopWithMessage(
+                "The Mutualzz bridge token was replaced. Run /mzsetup, or put the new token in config.yml and run /mzreload.");
+            return;
+          }
+          String closeDetail = reason == null || reason.isBlank() ? "" : ": " + reason;
+          recordError("Disconnected (" + code + ")" + closeDetail);
           plugin.getLogger().warning(
               "Disconnected from Mutualzz hub (" + code + "): " + reason);
+          Bukkit.getScheduler().runTask(plugin, () -> plugin.reportConnection(false,
+              "Couldn't connect to Mutualzz (" + code + closeDetail + "). Retrying every 5 seconds; /mzstatus shows the last error."));
           if (!intentionalClose.get()) {
             scheduleReconnect();
           }
         }
 
         @Override
-        public void onError(Exception ex) {
-          plugin.getLogger().severe("Bridge socket error: " + ex.getMessage());
+        public void onError(Exception exception) {
+          recordError("Connection error: " + exception.getMessage());
+          plugin.getLogger().severe("Bridge socket error: " + exception.getMessage());
         }
       };
       socket.connect();
-    } catch (Exception e) {
-      plugin.getLogger().severe("Failed to connect: " + e.getMessage());
+    } catch (Exception exception) {
+      recordError("Failed to connect: " + exception.getMessage());
+      plugin.getLogger().severe("Failed to connect: " + exception.getMessage());
       scheduleReconnect();
+    }
+  }
+
+  private void stopWithMessage(String message) {
+    stopped = true;
+    recordError(message);
+    plugin.getLogger().warning(message);
+    Bukkit.getScheduler().runTask(plugin, () -> plugin.reportConnection(false, message));
+  }
+
+  private void replaceVoiceRooms(JsonObject data) {
+    List<String> names = new ArrayList<>();
+    if (data.has("voiceRooms") && data.get("voiceRooms").isJsonArray()) {
+      data.getAsJsonArray("voiceRooms").forEach(element -> {
+        if (element.isJsonPrimitive()) {
+          String name = element.getAsString();
+          if (name != null && !name.isBlank() && !names.contains(name)) {
+            names.add(name);
+          }
+        }
+      });
+    }
+    if (names.isEmpty()) {
+      names.add("default");
+    }
+    voiceRooms.clear();
+    voiceRooms.addAll(names);
+  }
+
+  public void sendSettingsUpdate(JsonObject settings, UUID requesterUuid) {
+    String requestId = UUID.randomUUID().toString();
+    settingsRequests.put(requestId, requesterUuid);
+    JsonObject data = new JsonObject();
+    data.addProperty("requestId", requestId);
+    data.add("settings", settings);
+    sendRaw("settings_update", data);
+  }
+
+  private void onSettingsResult(JsonObject data) {
+    String requestId = string(data, "requestId", "");
+    if (!settingsRequests.containsKey(requestId)) {
+      return;
+    }
+    UUID requesterUuid = settingsRequests.remove(requestId);
+    boolean ok = bool(data, "ok");
+    if (ok) {
+      applyFeatures(ServerFeatures.fromJson(object(data, "settings")));
+    }
+    Component message = ok
+        ? Component.text("[Mutualzz] Saved. " + describeFeatures(), NamedTextColor.GREEN)
+        : Component.text("[Mutualzz] " + string(data, "message", "Couldn't save the setting"), NamedTextColor.RED);
+    Bukkit.getConsoleSender().sendMessage(message);
+    Player requester = requesterUuid != null ? Bukkit.getPlayer(requesterUuid) : null;
+    if (requester != null) {
+      requester.sendMessage(message);
     }
   }
 
@@ -250,38 +371,47 @@ public final class BridgeSocketClient {
         sendIdentify();
       }
       case "ready" -> {
+        applyFeatures(ServerFeatures.fromJson(object(d, "settings")));
         identified = true;
-        voiceRooms.clear();
-        if (d.has("voiceRooms") && d.get("voiceRooms").isJsonArray()) {
-          d.getAsJsonArray("voiceRooms").forEach(el -> {
-            if (el.isJsonPrimitive()) {
-              String name = el.getAsString();
-              if (name != null && !name.isBlank()) {
-                voiceRooms.add(name);
-              }
-            }
-          });
-        }
-        if (voiceRooms.isEmpty()) {
-          voiceRooms.add("default");
-        }
+        bridgeName = string(d, "bridgeName", null);
+        replaceVoiceRooms(d);
         startHeartbeat();
         startStatusReports();
-        if (inventorySync) {
+        if (features.inventorySync()) {
           inventoryWatcher.start();
         }
         plugin.getLogger().info(
             "Identified with Mutualzz (bridgeId="
                 + string(d, "bridgeId", "?")
-                + ", rooms=" + voiceRooms + ")");
+                + ", rooms=" + voiceRooms
+                + ", " + describeFeatures() + ")");
+        plugin.reportConnection(true, "Connected to "
+            + (bridgeName != null ? bridgeName : "Mutualzz")
+            + " as \"" + serverId + "\".");
         syncOnlinePlayers();
       }
       case "heartbeat_ack" -> {
-        // ok
+        long sentAt = heartbeatSentAt;
+        if (sentAt != -1) {
+          pingMs = System.currentTimeMillis() - sentAt;
+          heartbeatSentAt = -1;
+        }
       }
+      case "settings" -> {
+        applyFeatures(ServerFeatures.fromJson(d));
+        plugin.getLogger().info("Bridge settings updated from Mutualzz (" + describeFeatures() + ")");
+      }
+      case "settings_result" -> onSettingsResult(d);
+      case "voice_rooms" -> replaceVoiceRooms(d);
       case "dispatch" -> handleDispatch(payload);
-      case "error" -> plugin.getLogger().warning(
-          "Hub error [" + string(d, "code", "unknown") + "]: " + string(d, "message", ""));
+      case "error" -> {
+        String message = "Hub error [" + string(d, "code", "unknown") + "]: " + string(d, "message", "");
+        recordError(message);
+        plugin.getLogger().warning(message);
+        if (!identified) {
+          plugin.reportConnection(false, "Mutualzz refused the connection: " + string(d, "message", "unknown error"));
+        }
+      }
       default -> {
       }
     }
@@ -291,9 +421,13 @@ public final class BridgeSocketClient {
     JsonObject d = new JsonObject();
     d.addProperty("token", token);
     d.addProperty("serverId", serverId);
-    d.addProperty("remoteModeration", moderation.isEnabled());
-    d.addProperty("remoteInventoryEdit", remoteInventoryEdit);
     sendRaw("identify", d);
+  }
+
+  public String describeFeatures() {
+    return "inventorySync=" + features.inventorySync()
+        + ", remoteModeration=" + features.remoteModeration()
+        + ", remoteInventoryEdit=" + features.remoteInventoryEdit();
   }
 
   private void handleDispatch(JsonObject payload) {
@@ -386,7 +520,7 @@ public final class BridgeSocketClient {
   }
 
   private void onInventoryWatch(JsonObject d) {
-    if (!inventorySync || !serverId.equals(string(d, "serverId", ""))) {
+    if (!features.inventorySync() || !serverId.equals(string(d, "serverId", ""))) {
       return;
     }
     UUID playerUuid = uuid(d, "uuid");
@@ -435,6 +569,7 @@ public final class BridgeSocketClient {
       JsonObject op = object(edit, "op");
 
       InventoryEditor.Result result;
+      boolean remoteInventoryEdit = features.remoteInventoryEdit();
       if (!remoteInventoryEdit) {
         result = new InventoryEditor.Result(false, "Inventory editing is disabled on this server");
       } else if (player == null) {
@@ -463,7 +598,7 @@ public final class BridgeSocketClient {
 
     JsonObject reply = new JsonObject();
     reply.addProperty("batchId", string(d, "batchId", ""));
-    reply.addProperty("retry", remoteInventoryEdit && player == null);
+    reply.addProperty("retry", features.remoteInventoryEdit() && player == null);
     reply.add("results", results);
     if (player != null) {
       reply.add("inventory", InventorySnapshot.of(player));
@@ -536,6 +671,7 @@ public final class BridgeSocketClient {
             JsonObject payload = new JsonObject();
             payload.addProperty("op", "heartbeat");
             payload.add("d", new JsonObject());
+            heartbeatSentAt = System.currentTimeMillis();
             socket.send(GSON.toJson(payload));
           }
         },

@@ -31,7 +31,7 @@ public final class InventoryChangeListener implements Listener {
 
   private void markDirty(Player player) {
     var client = plugin.getBridgeClient();
-    if (client == null)
+    if (client == null || !client.isInventorySyncEnabled())
       return;
     client.getInventoryWatcher().markDirty(player.getUniqueId());
   }

@@ -1,6 +1,7 @@
 package com.mutualzz.bridge.moderation;
 
 import com.mutualzz.bridge.MutualzzBridgePlugin;
+import com.mutualzz.bridge.config.ServerFeatures;
 import net.kyori.adventure.text.Component;
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -17,12 +18,11 @@ public final class RemoteModeration {
   private final String banCommand;
   private final String unbanCommand;
 
-  public RemoteModeration(MutualzzBridgePlugin plugin) {
+  public RemoteModeration(MutualzzBridgePlugin plugin, ServerFeatures features) {
     this.plugin = plugin;
-    var config = plugin.getConfig();
-    this.enabled = config.getBoolean("remoteModeration", false);
-    this.banCommand = config.getString("banCommand", "ban {name} {reason}");
-    this.unbanCommand = config.getString("unbanCommand", "pardon {name}");
+    this.enabled = features.remoteModeration();
+    this.banCommand = features.banCommand();
+    this.unbanCommand = features.unbanCommand();
   }
 
   public boolean isEnabled() {
@@ -54,6 +54,10 @@ public final class RemoteModeration {
   }
 
   private Result runCommand(String template, String name, String reason) {
+    if (!ServerFeatures.isAllowedCommand(template)) {
+      plugin.getLogger().warning("Remote moderation refused a command that isn't a ban or unban command: " + template);
+      return Result.fail("This server only runs ban and unban commands");
+    }
     String command = template.replace("{name}", name).replace("{reason}", reason).trim();
     boolean found = Bukkit.dispatchCommand(Bukkit.getConsoleSender(), command);
     plugin.getLogger().info("Remote moderation ran: " + command);

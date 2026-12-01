@@ -1,29 +1,15 @@
 # Mutualzz Bridge — default config
-# Get your token from Mutualzz → User Settings → Minecraft Bridge.
+# Easiest setup: in Mutualzz → your space → Space Settings → Minecraft Bridge, click "Set up a server",
+# then run /mzsetup <code> in the console. It fills in token and serverId for you.
+# Run /mzreload after editing this file; no restart needed.
+# Everything else (inventory sync, remote moderation, ban commands, remote inventory editing)
+# is set in Mutualzz on this server's card and reaches the plugin over the bridge.
 
 # Official Mutualzz hub (do not point this at third-party hosts)
 hubUrl: wss://bridge.mutualzz.com
 
-# Paste your bridge token from Mutualzz
+# Filled in by /mzsetup, or paste a bridge token from Mutualzz
 token: mz_bridge_your_token_here
 
 # Must match the server ID you use when binding Discord / voice in Mutualzz
 serverId: survival
-
-# Sync player inventories and ender chests to Mutualzz.
-# Space admins can view every player's saved inventory; linked players can view their own.
-# Set to false to stop sending inventories (restart the server after changing).
-inventorySync: true
-
-# Let space admins kick and ban players from the Mutualzz app.
-# Off by default: space admins are not automatically Minecraft operators.
-remoteModeration: false
-
-# Commands run as the console. {name} and {reason} are filled in.
-# Change these if your ban plugin uses other commands (e.g. "unban {name}").
-banCommand: "ban {name} {reason}"
-unbanCommand: "pardon {name}"
-
-# Let space admins edit player inventories (give, remove, move, change amount) from the Mutualzz app.
-# Off by default. Every edit is checked against the item's exact current state, so stale edits are rejected instead of duplicating items.
-remoteInventoryEdit: false
