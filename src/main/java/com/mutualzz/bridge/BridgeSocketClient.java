@@ -282,13 +282,18 @@ public final class BridgeSocketClient {
   }
 
   public void sendGameEvent(String kind, UUID uuid, String name, String message, JsonObject advancement) {
+    sendGameEvent(kind, uuid, name, message, "advancement", advancement);
+  }
+
+  public void sendGameEvent(String kind, UUID uuid, String name, String message, String detailsKey,
+      JsonObject details) {
     JsonObject data = new JsonObject();
     data.addProperty("kind", kind);
     data.addProperty("uuid", uuid.toString());
     data.addProperty("name", name);
     data.addProperty("message", message);
-    if (advancement != null)
-      data.add("advancement", advancement);
+    if (details != null)
+      data.add(detailsKey, details);
     sendRaw("game_event", data);
   }
 

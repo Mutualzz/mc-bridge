@@ -7,6 +7,7 @@ import com.mutualzz.bridge.commands.SetupCommand;
 import com.mutualzz.bridge.commands.StatusCommand;
 import com.mutualzz.bridge.commands.VoiceCommand;
 import com.mutualzz.bridge.listeners.GameEventListener;
+import com.mutualzz.bridge.listeners.PrisonEventListener;
 import com.mutualzz.bridge.listeners.InventoryChangeListener;
 import com.mutualzz.bridge.listeners.LegacyChatListener;
 import com.mutualzz.bridge.listeners.PaperChatListener;
@@ -53,6 +54,7 @@ public final class MutualzzBridgePlugin extends JavaPlugin {
 
     getServer().getPluginManager().registerEvents(new PlayerConnectionListener(this), this);
     getServer().getPluginManager().registerEvents(new GameEventListener(this), this);
+    PrisonEventListener.registerIfPresent(this);
     if (ServerCompat.hasInventorySlotChangeEvent()) {
       getServer().getPluginManager().registerEvents(new InventoryChangeListener(this), this);
     }

@@ -6,6 +6,7 @@ authors: [Mutualzz]
 description: Connects Minecraft chat to Mutualzz and Discord through the Mutualzz hub. Requires Paper/Spigot 1.18.2+.
 website: https://mutualzz.com
 folia-supported: false
+softdepend: [Prison]
 commands:
   mzlink:
     description: Link your Minecraft account to Mutualzz
